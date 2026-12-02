@@ -1,0 +1,1096 @@
+diff --git a/ci/workshop/OniMoono.sh b/ci/workshop/OniMoono.sh
+index d214ed9cf2f90f26a2dc76bcc14b6eea5accefb5..f656762595e67d675747efaee2a2065b120686f7 100755
+--- a/ci/workshop/OniMoono.sh
++++ b/ci/workshop/OniMoono.sh
+@@ -7,9 +7,9 @@ set -u
+ src="$(cd "$(dirname "$0")" && pwd)"
+ # Steam in a sandbox sees only its own folder: install where it can start the player (as setup.sh).
+ case "$src" in
+-    "$HOME/.var/app/com.valvesoftware.Steam/"*) default="$HOME/.var/app/com.valvesoftware.Steam/data/oni-moono/versioned" ;;
+-    "$HOME/snap/steam/"*) default="$HOME/snap/steam/common/oni-moono/versioned" ;;
+-    *) default="${XDG_DATA_HOME:-$HOME/.local/share}/oni-moono/versioned" ;;
++    "$HOME/.var/app/com.valvesoftware.Steam/"*) default="$HOME/.var/app/com.valvesoftware.Steam/data/oni-moono-personal/versioned" ;;
++    "$HOME/snap/steam/"*) default="$HOME/snap/steam/common/oni-moono-personal/versioned" ;;
++    *) default="${XDG_DATA_HOME:-$HOME/.local/share}/oni-moono-personal/versioned" ;;
+ esac
+ root="${ONI_MOONO_INSTALL_ROOT:-$default}"
+ staging="$root/player/.bootstrap-$$"
+diff --git a/scripts/workshop-item.py b/scripts/workshop-item.py
+index fe0001819c230b4a682ae6e3b4c1035f0b785553..41a8c15ff4f1e5db8c7e5f9072849315bd41f0bd 100755
+--- a/scripts/workshop-item.py
++++ b/scripts/workshop-item.py
+@@ -137,13 +137,23 @@ def version_folder(assets, tag, out):
+         if found[0] not in (f"oni-moono-{v}-{platform}{ext}" for v in (version, version[:10])):
+             fail(f"{found[0]} is not named by {tag}'s version")
+         n = extract(os.path.join(assets, found[0]), os.path.join(assets, manifests[0]), os.path.join(out, platform))
++        if platform == "windows-x64":
++            player = os.path.join(out, platform, "player")
++            for dependency in ("hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "System.Private.CoreLib.dll",
++                               "OniMoono.dll", "OniMoono.deps.json", "OniMoono.runtimeconfig.json"):
++                if not os.path.isfile(os.path.join(player, dependency)):
++                    fail(f"{platform}: self-contained player missing {dependency}")
++            with open(os.path.join(player, "OniMoono.runtimeconfig.json"), encoding="utf-8-sig") as config:
++                runtime = json.load(config)["runtimeOptions"]
++            if not any(f.get("name") == "Microsoft.NETCore.App" for f in runtime.get("includedFrameworks", [])):
++                fail(f"{platform}: player requires an external .NET runtime")
+         shutil.copyfile(os.path.join(assets, manifests[0]), os.path.join(out, manifests[0]))
+         platforms[platform] = {"folder": platform, "manifest": manifests[0], "archive": found[0]}
+         print(f"{version} {platform}: {n} files from {found[0]}")
+     with open(os.path.join(out, "mod_info.yaml"), "w", newline="\n") as f:
+         f.write(f"# Moono {version}, for the game's U60 update; the game loads only its loader mod, MoonoLoader.dll, from here.\n")
+         f.write(f"minimumSupportedBuild: {MINIMUM_BUILD}\nAPIVersion: 2\nrequiredDlcIds: []\nforbiddenDlcIds: []\nversion: \"{version}\"\n")
+-    info = {"workshopItem": "oni-moono", "version": version, "tag": tag, "branch": "master", "repository": "tigin-backwards/oni-moono", "platforms": platforms}
++    info = {"workshopItem": "oni-moono-personal", "version": version, "tag": tag, "branch": "master", "repository": "tigin-backwards/oni-moono", "platforms": platforms}
+     with open(os.path.join(out, "moono.json"), "w", newline="\n") as f:
+         json.dump(info, f, indent=2)
+         f.write("\n")
+diff --git a/src/MoonoLoader/ItemInstall.cs b/src/MoonoLoader/ItemInstall.cs
+index ae517922dea7c7046b753112031f3ea1e2d4e216..fe9abd015aa1df864f8851a27c3f80e68619189e 100644
+--- a/src/MoonoLoader/ItemInstall.cs
++++ b/src/MoonoLoader/ItemInstall.cs
+@@ -44,14 +44,14 @@ namespace MoonoLoader
+         public static string DefaultRoot(string itemRoot, bool windows, Func<string, string?> env, string localAppData)
+         {
+             if (env(RootVariable) is { Length: > 0 } set) return set;
+-            if (windows) return Path.Combine(localAppData, "oni-moono", "versioned");
++            if (windows) return Path.Combine(localAppData, "oni-moono", "personal");
+             var home = env("HOME") ?? "";
+             if (home.Length > 0 && itemRoot.StartsWith(home + "/.var/app/com.valvesoftware.Steam/", StringComparison.Ordinal))
+-                return home + "/.var/app/com.valvesoftware.Steam/data/oni-moono/versioned";
++                return home + "/.var/app/com.valvesoftware.Steam/data/oni-moono-personal/versioned";
+             if (home.Length > 0 && itemRoot.StartsWith(home + "/snap/steam/", StringComparison.Ordinal))
+-                return home + "/snap/steam/common/oni-moono/versioned";
++                return home + "/snap/steam/common/oni-moono-personal/versioned";
+             var data = env("XDG_DATA_HOME") is { Length: > 0 } xdg ? xdg : home + "/.local/share";
+-            return data + "/oni-moono/versioned";
++            return data + "/oni-moono-personal/versioned";
+         }
+ 
+         public string Platform => Windows ? "windows-x64" : "linux-x64";
+@@ -66,7 +66,7 @@ namespace MoonoLoader
+             public string Version = "", Folder = "", Manifest = "";
+         }
+ 
+-        static readonly Regex item = new Regex("\"workshopItem\"\\s*:\\s*\"oni-moono\"");
++        static readonly Regex item = new Regex("\"workshopItem\"\\s*:\\s*\"oni-moono-personal\"");
+         static readonly Regex version = new Regex("\"version\"\\s*:\\s*\"([A-Za-z0-9.-]{1,64})\"");
+ 
+         /// moono.json as scripts/workshop-item.py writes it, or null with why not.
+@@ -118,7 +118,12 @@ namespace MoonoLoader
+                 installed = Path.Combine(playerDir, current!);
+                 done = $"Moono {current} is installed in {Root}";
+             }
+-            else if (Directory.Exists(installed)) done = $"Moono {info.Version} is installed in {Root}";
++            else if (Directory.Exists(installed))
++            {
++                PlayerFiles.Repair(Path.Combine(VersionDir, info.Folder), installed,
++                    File.ReadAllBytes(Path.Combine(VersionDir, info.Manifest)), Windows ? "OniMoono.exe" : "OniMoono", makeExecutable);
++                done = $"Moono {info.Version} is installed in {Root}";
++            }
+             else
+             {
+                 byte[] manifest, marker, modInfo;
+@@ -145,13 +150,9 @@ namespace MoonoLoader
+             return done;
+         }
+ 
+-        /// Whether Install copies a version, the slow part (about 100 MB, every file hashed),
+-        /// rather than only putting the entry point and the state in place: the item's version
+-        /// isn't installed and no newer one is current. False when moono.json can't be read
+-        /// (Install then fails at once).
++        /// Installing and verifying an existing payload both run on the background thread.
+         public bool NeedsCopy() =>
+-            ReadInfo(VersionDir, Platform, out _) is { } info && !NewerIsCurrent(info.Version, out _)
+-            && !Directory.Exists(Path.Combine(Root, "player", info.Version));
++            ReadInfo(VersionDir, Platform, out _) is { } info && !NewerIsCurrent(info.Version, out _);
+ 
+         /// Whether state\current names an installed version newer than `version`.
+         bool NewerIsCurrent(string version, out string? current)
+diff --git a/src/MoonoLoader/MoonoDialog.cs b/src/MoonoLoader/MoonoDialog.cs
+index 91f802399df1076f01acdc835de095ae8b757aa3..48190b1cb49d2e02cc19732d148acd85ef37677a 100644
+--- a/src/MoonoLoader/MoonoDialog.cs
++++ b/src/MoonoLoader/MoonoDialog.cs
+@@ -64,6 +64,7 @@ namespace MoonoLoader
+                 LastCopied = install.LaunchOption;
+                 copyLine?.ShowCopied(CopiedSeconds);
+             }
++            if (copyLine != null) copyLine.Button.isInteractable = installed;
+             if (copyLine != null) copyLine.Button.onClick += () =>
+             {
+                 CopyNow();
+@@ -95,6 +96,7 @@ namespace MoonoLoader
+                 }
+                 CopyNow();
+                 installed = true;
++                if (copyLine != null) copyLine.Button.isInteractable = true;
+                 main.isInteractable = true;
+                 mainLabel.text = T(LoaderStrings.CloseGame);
+                 step1.text = "1. " + T(LoaderStrings.Installed);
+diff --git a/src/OniMoono.Desktop/Gl/GlPrograms.cs b/src/OniMoono.Desktop/Gl/GlPrograms.cs
+index f1e8b595948c093a0690b3d4dcd9f77f1dc1e876..462cf4c24088129198eefb5aa498b1ff4802f467 100644
+--- a/src/OniMoono.Desktop/Gl/GlPrograms.cs
++++ b/src/OniMoono.Desktop/Gl/GlPrograms.cs
+@@ -60,9 +60,45 @@ namespace OniMoono.Desktop.Gl
+         public int PropertyId;
+     }
+ 
++    // The reflected layout is immutable after linking. Only the uniform values change between draws.
++    internal sealed class UniformLayout
++    {
++        public readonly record struct Entry(UniformBinding Binding, int Length, int Start);
++        public readonly Entry[] All, PerDraw;
++
++        public UniformLayout(DeviceProgram program)
++        {
++            int[] blockStarts = new int[program.BlockSizes.Length];
++            for (int i = 0, offset = 0; i < blockStarts.Length; i++)
++            {
++                blockStarts[i] = offset;
++                offset += Math.Max(program.BlockSizes[i], 16);
++            }
++
++            All = new Entry[program.Uniforms.Count];
++            int loose = 0;
++            for (int i = 0; i < All.Length; i++)
++            {
++                var binding = program.Uniforms[i];
++                int length = GlUniforms.Length(binding);
++                All[i] = new Entry(binding, length, binding.Block < 0 ? loose : blockStarts[binding.Block]);
++                if (binding.Block < 0) loose += length;
++            }
++            PerDraw = Array.FindAll(All, static e => e.Binding.Source != UniformSource.Property);
++        }
++    }
++
+     internal sealed class DeviceProgram
+     {
+         public uint Id;
++        UniformLayout layout;
++        public UniformLayout Layout => System.Threading.Volatile.Read(ref layout) ?? PublishLayout();
++
++        UniformLayout PublishLayout()
++        {
++            var built = new UniformLayout(this);
++            return System.Threading.Interlocked.CompareExchange(ref layout, built, null) ?? built;
++        }
+         public int[] Attributes = new int[(int)Channel.Count];
+         public readonly List<UniformBinding> Uniforms = new();
+         public readonly List<SamplerBinding> Samplers = new();
+@@ -704,6 +740,22 @@ namespace OniMoono.Desktop.Gl
+         public CameraConstants Camera;
+         /// The draw's target is a render texture (not the back buffer; the OpenGL device's).
+         public bool RenderTexture;
++        // DrawInputs belongs to one recording thread. Compare exact inputs so a camera
++        // callback or render target switch in the same frame cannot reuse a stale matrix.
++        Matrix4x4 previousProjection, previousView, viewProjection;
++        bool hasViewProjection;
++        internal Matrix4x4 ViewProjection(in Matrix4x4 projection)
++        {
++            if (!hasViewProjection || !CameraNative.SameBits(projection, previousProjection)
++                || !CameraNative.SameBits(Camera.View, previousView))
++            {
++                previousProjection = projection;
++                previousView = Camera.View;
++                viewProjection = projection * previousView;
++                hasViewProjection = true;
++            }
++            return viewProjection;
++        }
+         public RenderConventions Conventions;
+         public PropertySheet Block;
+         public MaterialNative Material;
+@@ -805,20 +857,18 @@ namespace OniMoono.Desktop.Gl
+         static bool IsInt(uint type) => type is IntType or IntVec2 or IntVec3 or IntVec4 or BoolType or BoolVec2 or BoolVec3 or BoolVec4;
+         static bool IsUint(uint type) => type is UnsignedIntType or UintVec2 or UintVec3 or UintVec4;
+ 
++        // A tiled capture can request the whole projection; the backend determines the clip convention.
++        static Matrix4x4 ProjectionFor(UniformBinding u, DrawInputs d)
++        {
++            var p = u.WholeCapture ? d.Camera.VirtualProjection : d.Camera.Projection;
++            if (u.Direct3DClip) return Direct3DClip.Projection(p, d.RenderTexture);
++            return u.OpenGlClip ? p : d.Conventions.GpuProjection(p);
++        }
++
+         /// Values as floats, `count` elements of `stride` floats (vec4 slots).
+         internal static int Resolve(UniformBinding u, DrawInputs d, Span<float> o)
+         {
+-            var cam = d.Camera;
+-            // A compiled GLCore program reads OpenGL's projection; its epilogue does the rest.
+-            var conventions = u.OpenGlClip ? default : d.Conventions;
+-            // A tiled capture: the camera's own projection is the whole capture's; what
+-            // rasterises is the window's, but for programs that move into the window themselves
+-            // (CaptureTiles).
+-            var whole = cam.VirtualProjection;
+-            var placed = u.WholeCapture ? whole : cam.Projection;
+-            // Direct3D's projection for a program drawn as Direct3D draws it (Direct3DClip).
+-            bool flipped = conventions.Flipped || (u.Direct3DClip && d.RenderTexture);
+-            var projection = u.Direct3DClip ? Direct3DClip.Projection(placed, d.RenderTexture) : conventions.GpuProjection(placed);
++            ref readonly var cam = ref d.Camera;
+             if (u.IsMatrix)
+             {
+                 int matrices = Math.Max(1, u.Size / 4);
+@@ -834,12 +884,12 @@ namespace OniMoono.Desktop.Gl
+                     UniformSource.WorldToObject => d.ObjectToWorld.inverse,
+                     UniformSource.MatrixV => cam.View,
+                     UniformSource.MatrixInvV => cam.View.inverse,
+-                    UniformSource.MatrixP => projection,
+-                    UniformSource.CameraProjection => whole,
+-                    UniformSource.CameraInvProjection => whole.inverse,
+-                    UniformSource.MatrixVP => projection * cam.View,
+-                    UniformSource.MatrixInvVP => (projection * cam.View).inverse,
+-                    UniformSource.MatrixMVP => projection * cam.View * d.ObjectToWorld,
++                    UniformSource.MatrixP => ProjectionFor(u, d),
++                    UniformSource.CameraProjection => cam.VirtualProjection,
++                    UniformSource.CameraInvProjection => cam.VirtualProjection.inverse,
++                    UniformSource.MatrixVP => d.ViewProjection(ProjectionFor(u, d)),
++                    UniformSource.MatrixInvVP => d.ViewProjection(ProjectionFor(u, d)).inverse,
++                    UniformSource.MatrixMVP => d.ViewProjection(ProjectionFor(u, d)) * d.ObjectToWorld,
+                     UniformSource.CameraToWorld => cam.View.inverse * Matrix4x4.Scale(new Vector3(1f, 1f, -1f)),
+                     UniformSource.WorldToCamera => Matrix4x4.Scale(new Vector3(1f, 1f, -1f)) * cam.View,
+                     _ => d.TryMatrix(u.PropertyId, out var pm) ? pm : Matrix4x4.zero,
+@@ -881,6 +931,7 @@ namespace OniMoono.Desktop.Gl
+                     // OpenGL renders textures upright: no projection flip. Vulkan's programs
+                     // render into render textures flipped (RenderConventions), as OpenGL draws
+                     // a Direct3DClip program.
++                    bool flipped = (!u.OpenGlClip && d.Conventions.Flipped) || (u.Direct3DClip && d.RenderTexture);
+                     v = new Vector4(flipped ? -1f : 1f, cam.Near, cam.Far, 1f / cam.Far);
+                     break;
+                 case UniformSource.ZBufferParams:
+@@ -895,6 +946,7 @@ namespace OniMoono.Desktop.Gl
+                 }
+                 case UniformSource.OrthoParams:
+                 {
++                    var whole = cam.VirtualProjection;
+                     float h = 1f / whole.m11, w = 1f / whole.m00;
+                     v = new Vector4(w, h, 0f, cam.Orthographic ? 1f : 0f);
+                     break;
+@@ -1098,27 +1150,21 @@ namespace OniMoono.Desktop.Gl
+         static void RecordAll(DeviceProgram p, DrawInputs d, Span<float> values, Span<byte> blocks, bool perDraw, PropertySheet block)
+         {
+             Span<float> o = scratch ??= new float[4 * 1024];
+-            Span<int> blockStarts = stackalloc int[p.BlockSizes.Length];
+-            for (int b = 0, at = 0; b < blockStarts.Length; b++)
+-            {
+-                blockStarts[b] = at;
+-                at += Math.Max(p.BlockSizes[b], 16);
+-            }
+-            int next = 0;
+-            foreach (var u in p.Uniforms)
++            var layout = p.Layout;
++            var entries = perDraw && block == null ? layout.PerDraw : layout.All;
++            foreach (ref readonly var entry in entries.AsSpan())
+             {
+-                int length = Length(u);
++                var u = entry.Binding;
++                if (perDraw && block != null && !OwnValue(u, block)) continue;
++                int length = entry.Length;
+                 if (u.Block >= 0)
+                 {
+-                    if (perDraw && !OwnValue(u, block)) continue;
+                     int n = Resolve(u, d, o);
+                     if (n != length) throw new InvalidOperationException($"Uniform '{u.Name}': {n} values resolved, {length} expected.");
+-                    WriteBlock(blocks.Slice(blockStarts[u.Block], p.BlockSizes[u.Block]), u, o[..n]);
++                    WriteBlock(blocks.Slice(entry.Start, p.BlockSizes[u.Block]), u, o[..n]);
+                     continue;
+                 }
+-                var target = values.Slice(next, length);
+-                next += length;
+-                if (perDraw && !OwnValue(u, block)) continue;
++                var target = values.Slice(entry.Start, length);
+                 // Slots a value leaves unwritten (padding of float arrays) compare equal from draw to draw.
+                 target.Clear();
+                 int written = Resolve(u, d, target);
+diff --git a/src/OniMoono.GameTweaks/FastJobs.cs b/src/OniMoono.GameTweaks/FastJobs.cs
+index d9e9bc0a324ccf8d5716121c6507ed9dfee3215e..fb6cfeea8c36f29400efaa315b5960ea185e27ed 100644
+--- a/src/OniMoono.GameTweaks/FastJobs.cs
++++ b/src/OniMoono.GameTweaks/FastJobs.cs
+@@ -107,6 +107,12 @@ namespace OniMoono.GameTweaks
+             {
+                 int count = items.Count;
+                 if (count <= 0) return;
++                if (count == 1 && !verify)
++                {
++                    // Only the caller can take this item. No batch is shared or waited on.
++                    items.InternalDoWorkItem(0, 0);
++                    return;
++                }
+                 int helpers = Math.Min(Workers, count - 1);
+                 var batch = batches.Spare();
+                 if (batch == null) batch = new Batch();
+diff --git a/src/OniMoono.GameTweaks/MoonoItemMarker.cs b/src/OniMoono.GameTweaks/MoonoItemMarker.cs
+index d3ccb71359c7b2e2510144ac768da477728daf68..406632bcd01378891224c4f212872c319a88e261 100644
+--- a/src/OniMoono.GameTweaks/MoonoItemMarker.cs
++++ b/src/OniMoono.GameTweaks/MoonoItemMarker.cs
+@@ -5,13 +5,13 @@ using System.Text.RegularExpressions;
+ namespace OniMoono.GameTweaks
+ {
+     /// How a folder is told to be Moono's own Workshop item (docs/INSTALL-MODES.md): a moono.json
+-    /// in its root saying `"workshopItem": "oni-moono"`, which the packaging writes beside each
++    /// in its root saying `"workshopItem": "oni-moono-personal"`, which the packaging writes beside each
+     /// version's mod_info.yaml. Plain .NET, compiled into the host (VersionedInstall reads the
+     /// same file) and the tests too. No Workshop ID: the item has none yet.
+     public static class MoonoItemMarker
+     {
+         public const string FileName = "moono.json";
+-        public const string Item = "oni-moono";
++        public const string Item = "oni-moono-personal";
+ 
+         static readonly Regex marker = new Regex("\"workshopItem\"\\s*:\\s*\"" + Item + "\"", RegexOptions.CultureInvariant);
+ 
+diff --git a/src/OniMoono.Host/Install/PlayerFiles.cs b/src/OniMoono.Host/Install/PlayerFiles.cs
+index 6accfebfebf74ec0e1f4d71f3dbed68ab7c5ac84..e0f5ddf9749f5c846f40b4ea90571aab4a67e689 100644
+--- a/src/OniMoono.Host/Install/PlayerFiles.cs
++++ b/src/OniMoono.Host/Install/PlayerFiles.cs
+@@ -165,6 +165,43 @@ namespace OniMoono.Host.Install
+             return elf || script;
+         }
+ 
++        // Explicit reinstalls verify the installed bytes. Publish each repaired file only
++        // after its replacement has been copied and checked in the same directory.
++        public static void Repair(string platformDir, string installed, byte[] manifest, string entry, Action<string>? makeExecutable)
++        {
++            var files = ParseManifest(manifest) ?? throw new IOException("Malformed player manifest");
++            var payload = files.Where(f => f.Path.StartsWith("player/", StringComparison.Ordinal)).ToList();
++            if (!payload.Any(f => f.Path == "player/" + entry) || payload.Any(f => !IsPlainRelative(f.Path)))
++                throw new IOException("Invalid player paths in manifest");
++            foreach (var file in payload)
++            {
++                string dest = Path.Combine(installed, file.Path.Substring(7));
++                if (File.Exists(dest) && Digest(dest) == file.Hash) continue;
++                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
++                string temp = dest + "." + Guid.NewGuid().ToString("N") + ".tmp";
++                try
++                {
++                    File.Copy(Path.Combine(platformDir, file.Path), temp);
++                    if (Digest(temp) != file.Hash) throw new IOException(file.Path + " doesn't match the manifest");
++                    if (makeExecutable != null && IsExecutable(temp)) makeExecutable(temp);
++                    Publish(temp, dest, null);
++                }
++                finally { File.Delete(temp); }
++            }
++        }
++
++        static string Digest(string path)
++        {
++            using var input = File.OpenRead(path);
++            using var hash = SHA256.Create();
++            return Hex(hash.ComputeHash(input));
++        }
++
++        static void Publish(string temp, string dest, string? backup)
++        {
++            if (File.Exists(dest)) File.Replace(temp, dest, backup);
++            else File.Move(temp, dest);
++        }
+         static string Hex(byte[] bytes)
+         {
+             var s = new StringBuilder(bytes.Length * 2);
+@@ -190,12 +227,13 @@ namespace OniMoono.Host.Install
+             {
+                 var path = Path.Combine(root, name);
+                 if (File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(bytes)) continue;
+-                if (File.Exists(path))
++                string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
++                try
+                 {
+-                    if (File.Exists(path + ".old")) File.Delete(path + ".old");
+-                    File.Move(path, path + ".old");
++                    File.WriteAllBytes(temp, bytes);
++                    Publish(temp, path, path + ".old");
+                 }
+-                File.Copy(fresh, path);
++                finally { File.Delete(temp); }
+                 changed = true;
+             }
+             return changed;
+diff --git a/src/OniMoono.Host/Install/VersionedInstall.cs b/src/OniMoono.Host/Install/VersionedInstall.cs
+index c38cd9d10acd6ade453b2b0dfcab7834d9d5cbcb..f4205803622d33dd90b6cc09bd50e5ffd9d76344 100644
+--- a/src/OniMoono.Host/Install/VersionedInstall.cs
++++ b/src/OniMoono.Host/Install/VersionedInstall.cs
+@@ -136,7 +136,7 @@ namespace OniMoono.Host.Install
+             {
+                 var name = Path.GetFileName(dir);
+                 if (!IsVersionName(name)) continue;
+-                if (ModInfo.ReadFolder(dir) is { } info && File.Exists(Path.Combine(dir, EntryFileInPlayer))) found.Add(new Installed(name, dir, info));
++                if (ModInfo.ReadFolder(dir) is { } info && File.Exists(Path.Combine(dir, platform == "windows-x64" ? "OniMoono.exe" : "OniMoono"))) found.Add(new Installed(name, dir, info));
+             }
+             found.Sort((a, b) => CompareVersions(b.Name, a.Name));
+             return found;
+diff --git a/src/OniMoono.Host/MoonoTweaksMenu.cs b/src/OniMoono.Host/MoonoTweaksMenu.cs
+index 6dfc20e7d32282952187f558ea82244f713cc260..dbad834f009c4b2cf5fb79bebf035b0c04bb1c23 100644
+--- a/src/OniMoono.Host/MoonoTweaksMenu.cs
++++ b/src/OniMoono.Host/MoonoTweaksMenu.cs
+@@ -143,7 +143,9 @@ namespace OniMoono.Host
+             if (notice != null)
+                 notes = Updated.ReadNotes(Environment.GetEnvironmentVariable("ONI_UPDATE_NOTES") is { Length: > 0 } forced ? forced
+                     : workshop != null ? Path.Combine(workshop, Updated.NotesFile) : null, EngineLog.Engine);
+-            bool check = effective.UpdateCheck;
++            // Steam can start the installed player while the Workshop source is unavailable.
++            // Its installed marker still identifies who provides its updates.
++            bool check = effective.UpdateCheck && !OniMoono.GameTweaks.MoonoItemMarker.IsMoonoItem(AppContext.BaseDirectory);
+             if (!check && notice == null) return;
+             bool beta = GameVersionCheck.ThisIsBeta;
+             if (check) UpdateCheck.Start(EngineConfig.PersistentDataPath, beta, EngineLog.Engine, workshop, updated: notice != null && notes == null);
+diff --git a/src/OniMoono.NativeHost/host.c b/src/OniMoono.NativeHost/host.c
+index fca2e1b8b606a37298e9c4ecfc3cd728f2d4dd90..f0d8914ba1f97fa74504a8bb5261cd204ae6a30b 100644
+--- a/src/OniMoono.NativeHost/host.c
++++ b/src/OniMoono.NativeHost/host.c
+@@ -452,7 +452,7 @@ int wmain(int argc, wchar_t **argv)
+                 {
+                     PWSTR local = NULL;
+                     if (FAILED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local))) return fail(1, L"the local application data folder is unknown", NULL);
+-                    swprintf_s(root, LONG_PATH, L"%ls\\oni-moono\\versioned", local);
++                    swprintf_s(root, LONG_PATH, L"%ls\\oni-moono\\personal", local);
+                     CoTaskMemFree(local);
+                 }
+                 SHCreateDirectoryExW(NULL, root, NULL);
+diff --git a/src/OniMoono.UnityEngine/Engine/PlayerLoop.cs b/src/OniMoono.UnityEngine/Engine/PlayerLoop.cs
+index eb5f27f73e3a4f8830ebda0b53dceed9d8f28569..dfcd5c1a441d0baead6c0894017112b7ea99be3a 100644
+--- a/src/OniMoono.UnityEngine/Engine/PlayerLoop.cs
++++ b/src/OniMoono.UnityEngine/Engine/PlayerLoop.cs
+@@ -81,11 +81,17 @@ namespace OniMoono.Engine
+ 
+         static readonly double[] framePhases = new double[9];
+ 
++        static long nextHitchLog;
++        static readonly double[] precedingTotals = new double[9];
++        const int HistoryFrames = 240;
++        static readonly double[] history = new double[HistoryFrames * framePhases.Length];
++        static int precedingFrames, historyOffset;
++
+         static void Mark(int phase)
+         {
+-            if (!FrameStats) return;
++
+             double ms = statClock.Elapsed.TotalMilliseconds;
+-            statTotals[phase] += ms;
++            if (FrameStats) statTotals[phase] += ms;
+             framePhases[phase] += ms;
+             statClock.Restart();
+         }
+@@ -115,7 +121,23 @@ namespace OniMoono.Engine
+ 
+         static void EndStats()
+         {
+-            if (!FrameStats) return;
++            long now = System.Diagnostics.Stopwatch.GetTimestamp();
++            double elapsed = (now - FrameStartedAt) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
++            if (elapsed >= 20 && now >= nextHitchLog)
++            {
++                string Phases(double[] p, int count) => $"early {p[4]/count:F2}, update {p[5]/count:F2}, late {p[6]/count:F2}, post-late {p[7]/count:F2}, particles {p[8]/count:F2}, render {p[0]/count:F2}, gui {p[1]/count:F2}, end {p[2]/count:F2}, present {p[3]/count:F2}";
++                EngineLog.Engine($"hitch frame {Time.frameCount} ({elapsed:F2} ms): {Phases(framePhases, 1)}; prior {precedingFrames} frames mean: {Phases(precedingTotals, Math.Max(1, precedingFrames))}");
++                nextHitchLog = now + 2 * System.Diagnostics.Stopwatch.Frequency;
++            }
++            for (int i = 0; i < framePhases.Length; i++)
++            {
++                precedingTotals[i] += framePhases[i] - history[historyOffset + i];
++                history[historyOffset + i] = framePhases[i];
++            }
++            historyOffset += framePhases.Length;
++            if (historyOffset == history.Length) historyOffset = 0;
++            if (precedingFrames < HistoryFrames) precedingFrames++;
++            if (!FrameStats) { Array.Clear(framePhases); return; }
+             // The first frame starts the 600-frame window of FrameStatsWindow's counts.
+             if (statWindows == 0 && statFrames == 0) FrameStatsWindow.Take(0);
+             FrameStatsWindow.GcFrame();
+@@ -198,7 +220,7 @@ namespace OniMoono.Engine
+             if (!started) throw new InvalidOperationException("PlayerLoop.Initialize must run first");
+             FrameStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+             FrameTimingManager.BeginFrame(FrameStartedAt);
+-            if (FrameStats) statClock.Restart();
++            statClock.Restart();
+             // The device's texel copies from the last frame finish before scripts can write texels.
+             if (FrameStats)
+             {
+diff --git a/src/OniMoono.UnityEngine/Engine/Rendering/FrameRenderer.cs b/src/OniMoono.UnityEngine/Engine/Rendering/FrameRenderer.cs
+index a7046f4f18e34f076d7a552d2cee3bb5c9b00093..1f79522ed13b1500254bc35ddf1b9b75f102f2d4 100644
+--- a/src/OniMoono.UnityEngine/Engine/Rendering/FrameRenderer.cs
++++ b/src/OniMoono.UnityEngine/Engine/Rendering/FrameRenderer.cs
+@@ -1189,14 +1189,23 @@ namespace OniMoono.Engine.Rendering
+ 
+             VideoPlanes.Draw(camera, cam, nearPlane: false);
+             Event(CameraEvent.BeforeForwardOpaque);
+-            DrawQueue(device, draws, opaque: true, departed: candidateDepartures != departuresAtCull);
++            RenderSplit.Enter(RenderSplit.Part.QueueSort);
++            var opaque = NewDrawList();
++            var transparent = NewDrawList();
++            foreach (var draw in draws)
++            {
++                if (draw.Queue <= 2500) opaque.Add(draw);
++                else transparent.Add(draw);
++            }
++            RenderSplit.Exit();
++            DrawCameraQueue(device, opaque, OpaqueOrder, candidateDepartures != departuresAtCull);
+             Event(CameraEvent.AfterForwardOpaque);
+             Event(CameraEvent.BeforeSkybox);
+             Event(CameraEvent.AfterSkybox);
+             Event(CameraEvent.BeforeImageEffectsOpaque);
+             Event(CameraEvent.AfterImageEffectsOpaque);
+             Event(CameraEvent.BeforeForwardAlpha);
+-            DrawQueue(device, draws, opaque: false, departed: candidateDepartures != departuresAtCull);
++            DrawCameraQueue(device, transparent, TransparentOrder, candidateDepartures != departuresAtCull);
+             Event(CameraEvent.AfterForwardAlpha);
+             VideoPlanes.Draw(camera, cam, nearPlane: true);
+ 
+@@ -1333,9 +1342,9 @@ namespace OniMoono.Engine.Rendering
+             // renderercull): the pass covers the candidates it started with.
+             int mask = cam.CullingMask;
+             Span<int> counts = stackalloc int[32];
+-            for (int layer = 0; layer < 32; layer++)
++            for (uint layers = unchecked((uint)mask); layers != 0; layers &= layers - 1)
+             {
+-                if ((mask & (1 << layer)) == 0) continue;
++                int layer = System.Numerics.BitOperations.TrailingZeroCount(layers);
+                 Compact(candidates[layer]);
+                 counts[layer] = candidates[layer].Items.Count;
+             }
+@@ -1344,8 +1353,9 @@ namespace OniMoono.Engine.Rendering
+             bool cache = CullCache.Enabled, verify = CullCache.Verifying;
+             try
+             {
+-                for (int layer = 0; layer < 32; layer++)
++                for (uint layers = unchecked((uint)mask); layers != 0; layers &= layers - 1)
+                 {
++                    int layer = System.Numerics.BitOperations.TrailingZeroCount(layers);
+                     var list = candidates[layer];
+                     var items = list.Items;
+                     // Reloaded after a renderer's draws are collected: scripts (OnBecameVisible)
+@@ -1427,7 +1437,7 @@ namespace OniMoono.Engine.Rendering
+                     if (q.Camera && !ReferenceEquals(q.Camera, camera)) continue;
+                     if ((cam.CullingMask & (1 << q.Layer)) == 0 || !q.Mesh || !q.Material) continue;
+                     var mesh = (MeshNative)q.Mesh.NativeOrThrow;
+-                    var bounds = RendererNative.Transform(mesh.Bounds, q.Matrix);
++                    var bounds = mesh.QueuedWorldBounds(q.Matrix);
+                     if (!frustum.Intersects(bounds)) continue;
+                     var item = NewDrawItem();
+                     item.Mesh = mesh;
+@@ -1485,20 +1495,12 @@ namespace OniMoono.Engine.Rendering
+         /// ascending (the material made last first, under the others), whatever order they were
+         /// submitted in (measured: UnityProbe draworder, as KAnimBatchManager draws batches whose
+         /// z offsets fall within a float step of each other at the camera's distance).
+-        static void DrawQueue(RenderDevice device, List<DrawItem> all, bool opaque, bool departed)
++        static void DrawCameraQueue(RenderDevice device, List<DrawItem> list, Comparison<DrawItem> order, bool departed)
+         {
+             RenderSplit.Enter(RenderSplit.Part.QueueSort);
+-            var list = NewDrawList();
+-            foreach (var d in all)
+-            {
+-                // A renderer disabled, deactivated or destroyed after culling (from OnPreRender,
+-                // say) is not drawn (measured: UnityProbe renderercull). Looked at only when a
+-                // renderer has left the candidates since: reading each draw's renderer costs a
+-                // cache miss a draw.
+-                if (departed && d.Renderer is { CandidateSlot: < 0 }) continue;
+-                if (opaque ? d.Queue <= 2500 : d.Queue > 2500) list.Add(d);
+-            }
+-            list.Sort(opaque ? OpaqueOrder : TransparentOrder);
++            // Camera callbacks can disable a renderer between the opaque and transparent passes.
++            if (departed) list.RemoveAll(static draw => draw.Renderer is { CandidateSlot: < 0 });
++            list.Sort(order);
+             RenderSplit.SortedDraws += list.Count;
+             RenderSplit.Exit();
+             DrawQueue(device, list);
+diff --git a/src/OniMoono.UnityEngine/Engine/Rendering/Frustum.cs b/src/OniMoono.UnityEngine/Engine/Rendering/Frustum.cs
+index 55dda105a2f9bed2aabc5bd689a4a35a65586391..489a468889276f594927e4d18d90ea10d8c3bb2b 100644
+--- a/src/OniMoono.UnityEngine/Engine/Rendering/Frustum.cs
++++ b/src/OniMoono.UnityEngine/Engine/Rendering/Frustum.cs
+@@ -1,3 +1,4 @@
++using System.Runtime.Intrinsics;
+ using UnityEngine;
+ 
+ namespace OniMoono.Engine.Rendering
+@@ -6,7 +7,8 @@ namespace OniMoono.Engine.Rendering
+     /// held in the struct itself: a camera makes one for every cull.
+     internal readonly struct Frustum
+     {
+-        readonly Vector4 p0, p1, p2, p3, p4, p5;
++        readonly Vector4 p4, p5;
++        readonly Vector128<float> x, y, z, w, absX, absY, absZ;
+ 
+         public Frustum(Matrix4x4 m)
+         {
+@@ -15,20 +17,30 @@ namespace OniMoono.Engine.Rendering
+             var r1 = Row(1);
+             var r2 = Row(2);
+             var r3 = Row(3);
+-            p0 = r3 + r0;
+-            p1 = r3 - r0;
+-            p2 = r3 + r1;
+-            p3 = r3 - r1;
++            var p0 = r3 + r0;
++            var p1 = r3 - r0;
++            var p2 = r3 + r1;
++            var p3 = r3 - r1;
+             p4 = r3 + r2;
+             p5 = r3 - r2;
++            x = Vector128.Create(p0.x, p1.x, p2.x, p3.x);
++            y = Vector128.Create(p0.y, p1.y, p2.y, p3.y);
++            z = Vector128.Create(p0.z, p1.z, p2.z, p3.z);
++            w = Vector128.Create(p0.w, p1.w, p2.w, p3.w);
++            absX = Vector128.Abs(x);
++            absY = Vector128.Abs(y);
++            absZ = Vector128.Abs(z);
+         }
+ 
+-        /// False only when the box lies entirely outside one plane (tested in the order above).
++        /// The four side planes are tested together, then the near and far planes.
+         public bool Intersects(Bounds b)
+         {
+             var c = b.center;
+             var e = b.extents;
+-            return !Outside(p0, c, e) && !Outside(p1, c, e) && !Outside(p2, c, e) && !Outside(p3, c, e) && !Outside(p4, c, e) && !Outside(p5, c, e);
++            var distance = x * c.x + y * c.y + z * c.z + w;
++            var radius = absX * e.x + absY * e.y + absZ * e.z;
++            return !Vector128.LessThanAny(distance + radius, Vector128<float>.Zero)
++                && !Outside(p4, c, e) && !Outside(p5, c, e);
+         }
+ 
+         static bool Outside(in Vector4 p, in Vector3 c, in Vector3 e)
+diff --git a/src/OniMoono.UnityEngine/Engine/Rendering/MeshNative.cs b/src/OniMoono.UnityEngine/Engine/Rendering/MeshNative.cs
+index e8f86d3a44ca38b171943bee2d805f663a4c565f..3e1dab6b484bd55f3523c4a4ca34ba6f43f93331 100644
+--- a/src/OniMoono.UnityEngine/Engine/Rendering/MeshNative.cs
++++ b/src/OniMoono.UnityEngine/Engine/Rendering/MeshNative.cs
+@@ -2,6 +2,7 @@ using System;
+ using System.Buffers.Binary;
+ using System.Collections.Generic;
+ using System.IO;
++using System.Runtime.InteropServices;
+ using OniMoono.Assets.TypeTrees;
+ using OniMoono.Engine.Serialization;
+ using UnityEngine;
+@@ -203,6 +204,30 @@ namespace OniMoono.Engine.Rendering
+ 
+         Bounds bounds;
+ 
++        // Graphics.DrawMesh submits the same terrain mesh and transform across cameras and frames.
++        // Only meshes submitted that way allocate an entry. The frustum itself stays camera-specific.
++        sealed class QueuedBounds
++        {
++            public Matrix4x4 Matrix;
++            public Bounds World;
++            public bool Valid;
++        }
++
++        QueuedBounds queuedBounds;
++
++        internal Bounds QueuedWorldBounds(in Matrix4x4 matrix)
++        {
++            if (Dynamic) return RendererNative.Transform(bounds, matrix);
++            var cache = queuedBounds ??= new();
++            if (cache.Valid && MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix4x4>(in cache.Matrix))
++                    .SequenceEqual(MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix4x4>(in matrix))))
++                return cache.World;
++            cache.Matrix = matrix;
++            cache.World = RendererNative.Transform(bounds, matrix);
++            cache.Valid = true;
++            return cache.World;
++        }
++
+         /// Renderers whose culling bounds were made from these bounds; each one is in the list
+         /// of the last mesh it read, at its BoundsMeshIndex.
+         List<RendererNative> boundsReaders;
+@@ -235,6 +260,7 @@ namespace OniMoono.Engine.Rendering
+         /// The bounds changed, or the mesh was destroyed (a destroyed mesh counts as none).
+         public void BoundsReadersChanged()
+         {
++            if (queuedBounds != null) queuedBounds.Valid = false;
+             var list = boundsReaders;
+             if (list == null) return;
+             for (int i = 0; i < list.Count; i++) FrameRenderer.BoundsChanged(list[i]);
+diff --git a/src/OniMoono.UnityEngine/Engine/UI/CanvasArrays.cs b/src/OniMoono.UnityEngine/Engine/UI/CanvasArrays.cs
+index b4d7ee5dfb417cc46791d6ad4c31db2a4e1766cc..8f4d799997715fbc80150b58b268ca7d6a19a8d8 100644
+--- a/src/OniMoono.UnityEngine/Engine/UI/CanvasArrays.cs
++++ b/src/OniMoono.UnityEngine/Engine/UI/CanvasArrays.cs
+@@ -142,7 +142,9 @@ namespace OniMoono.Engine.UI
+                     foreach (var (length, list) in uniform)
+                     {
+                         int kept = 0;
+-                        for (int i = 0; i < list.Count; i++)
++                        while (kept < list.Count && frame - list[kept].Frame <= KeptFrames) kept++;
++                        if (kept == list.Count) continue;
++                        for (int i = kept + 1; i < list.Count; i++)
+                             if (frame - list[i].Frame <= KeptFrames) list[kept++] = list[i];
+                         list.RemoveRange(kept, list.Count - kept);
+                         if (list.Count == 0) emptied.Add(length);
+diff --git a/src/OniMoono.UnityEngine/Rendering/Graphics.cs b/src/OniMoono.UnityEngine/Rendering/Graphics.cs
+index d393147f1512e6e69603ec2ea3d04190122f83a3..18e4b3f779f34a05585bee88e679bf09d2c57448 100644
+--- a/src/OniMoono.UnityEngine/Rendering/Graphics.cs
++++ b/src/OniMoono.UnityEngine/Rendering/Graphics.cs
+@@ -55,23 +55,37 @@ namespace UnityEngine
+ 
+         // ----- DrawMesh (drawn by this frame's cameras) -----
+ 
++        static readonly Matrix4x4 meshIdentity = Matrix4x4.identity;
++
++        // Ground, tile chunks and conduit overlays submit a translation for each visible mesh.
++        internal static Matrix4x4 MeshTransform(Vector3 position, Quaternion rotation)
++        {
++            var bits = System.Runtime.CompilerServices.Unsafe.BitCast<Quaternion, System.Runtime.Intrinsics.Vector128<int>>(rotation);
++            var identity = System.Runtime.Intrinsics.Vector128.Create(0, 0, 0, 0x3f800000);
++            if (bits != identity) return Matrix4x4.TRS(position, rotation, Vector3.one);
++            var matrix = meshIdentity;
++            matrix.m03 = position.x;
++            matrix.m13 = position.y;
++            matrix.m23 = position.z;
++            return matrix;
++        }
+         public static void DrawMesh(Mesh mesh, Vector3 position, Quaternion rotation, Material material, int layer)
+-            => DrawMesh(mesh, Matrix4x4.TRS(position, rotation, Vector3.one), material, layer, null, 0, null);
++            => DrawMesh(mesh, MeshTransform(position, rotation), material, layer, null, 0, null);
+ 
+         public static void DrawMesh(Mesh mesh, Vector3 position, Quaternion rotation, Material material, int layer, Camera camera)
+-            => DrawMesh(mesh, Matrix4x4.TRS(position, rotation, Vector3.one), material, layer, camera, 0, null);
++            => DrawMesh(mesh, MeshTransform(position, rotation), material, layer, camera, 0, null);
+ 
+         public static void DrawMesh(Mesh mesh, Vector3 position, Quaternion rotation, Material material, int layer, Camera camera, int submeshIndex)
+-            => DrawMesh(mesh, Matrix4x4.TRS(position, rotation, Vector3.one), material, layer, camera, submeshIndex, null);
++            => DrawMesh(mesh, MeshTransform(position, rotation), material, layer, camera, submeshIndex, null);
+ 
+         public static void DrawMesh(Mesh mesh, Vector3 position, Quaternion rotation, Material material, int layer, Camera camera, int submeshIndex, MaterialPropertyBlock properties)
+-            => DrawMesh(mesh, Matrix4x4.TRS(position, rotation, Vector3.one), material, layer, camera, submeshIndex, properties);
++            => DrawMesh(mesh, MeshTransform(position, rotation), material, layer, camera, submeshIndex, properties);
+ 
+         public static void DrawMesh(Mesh mesh, Vector3 position, Quaternion rotation, Material material, int layer, Camera camera, int submeshIndex, MaterialPropertyBlock properties, bool castShadows, bool receiveShadows)
+-            => DrawMesh(mesh, Matrix4x4.TRS(position, rotation, Vector3.one), material, layer, camera, submeshIndex, properties);
++            => DrawMesh(mesh, MeshTransform(position, rotation), material, layer, camera, submeshIndex, properties);
+ 
+         public static void DrawMesh(Mesh mesh, Vector3 position, Quaternion rotation, Material material, int layer, Camera camera, int submeshIndex, MaterialPropertyBlock properties, ShadowCastingMode castShadows, bool receiveShadows, Transform probeAnchor, bool useLightProbes)
+-            => DrawMesh(mesh, Matrix4x4.TRS(position, rotation, Vector3.one), material, layer, camera, submeshIndex, properties);
++            => DrawMesh(mesh, MeshTransform(position, rotation), material, layer, camera, submeshIndex, properties);
+ 
+         public static void DrawMesh(Mesh mesh, Matrix4x4 matrix, Material material, int layer)
+             => DrawMesh(mesh, matrix, material, layer, null, 0, null);
+@@ -111,10 +125,10 @@ namespace UnityEngine
+         // ----- DrawMeshNow (immediate, with the pass set by Material.SetPass) -----
+ 
+         public static void DrawMeshNow(Mesh mesh, Vector3 position, Quaternion rotation)
+-            => DrawMeshNow(mesh, Matrix4x4.TRS(position, rotation, Vector3.one), -1);
++            => DrawMeshNow(mesh, MeshTransform(position, rotation), -1);
+ 
+         public static void DrawMeshNow(Mesh mesh, Vector3 position, Quaternion rotation, int materialIndex)
+-            => DrawMeshNow(mesh, Matrix4x4.TRS(position, rotation, Vector3.one), materialIndex);
++            => DrawMeshNow(mesh, MeshTransform(position, rotation), materialIndex);
+ 
+         public static void DrawMeshNow(Mesh mesh, Matrix4x4 matrix) => DrawMeshNow(mesh, matrix, -1);
+ 
+diff --git a/tests/OniMoono.UnityEngine.Tests/FrustumCullingTests.cs b/tests/OniMoono.UnityEngine.Tests/FrustumCullingTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..165e7c5d970b987fad15329e426428f4f35917a4
+--- /dev/null
++++ b/tests/OniMoono.UnityEngine.Tests/FrustumCullingTests.cs
+@@ -0,0 +1,38 @@
++using System;
++using OniMoono.Engine.Rendering;
++using UnityEngine;
++using Xunit;
++
++namespace OniMoono.Tests
++{
++    public class FrustumCullingTests
++    {
++        [Fact]
++        public void PackedPlanesMatchSeparatePlaneTests()
++        {
++            var random = new System.Random(73);
++            float Next() => random.NextSingle() * 8f - 4f;
++            for (int n = 0; n < 10000; n++)
++            {
++                var m = Matrix4x4.identity;
++                if (n % 4 != 0)
++                    for (int i = 0; i < 16; i++) m[i] = Next();
++                var center = new Vector3(Next(), Next(), Next());
++                if (n % 7 == 0) center.x = float.NaN;
++                if (n % 11 == 0) center.y = float.PositiveInfinity;
++                var bounds = new Bounds(center, new Vector3(Next(), Next(), Next()));
++                var ext = bounds.extents;
++                bool visible = true;
++                for (int axis = 0; axis < 3; axis++)
++                    for (int sign = -1; sign <= 1; sign += 2)
++                    {
++                        var plane = m.GetRow(3) + sign * m.GetRow(axis);
++                        float d = plane.x * center.x + plane.y * center.y + plane.z * center.z + plane.w;
++                        float radius = MathF.Abs(plane.x) * ext.x + MathF.Abs(plane.y) * ext.y + MathF.Abs(plane.z) * ext.z;
++                        if (d + radius < 0f) visible = false;
++                    }
++                Assert.Equal(visible, new Frustum(m).Intersects(bounds));
++            }
++        }
++    }
++}
+diff --git a/tests/OniMoono.UnityEngine.Tests/InstallTests.cs b/tests/OniMoono.UnityEngine.Tests/InstallTests.cs
+index 7279a2dada778d9d8bb2f7eef82efaa313205540..6d14ffc68d5ddca39122f57031ae86da7ccbe761 100644
+--- a/tests/OniMoono.UnityEngine.Tests/InstallTests.cs
++++ b/tests/OniMoono.UnityEngine.Tests/InstallTests.cs
+@@ -38,7 +38,7 @@ namespace OniMoono.Tests
+             File.WriteAllText(Path.Combine(v, "mod_info.yaml"), $"minimumSupportedBuild: {minimumBuild}\nAPIVersion: {api}\nversion: \"{version}\"\n");
+             var manifest = $"oni-moono-{version}-{VersionedInstall.ThisPlatform}.SHA256SUMS";
+             File.WriteAllText(Path.Combine(v, "moono.json"),
+-                $"{{\"workshopItem\": \"oni-moono\", \"version\": \"{version}\", \"platforms\": {{\"{VersionedInstall.ThisPlatform}\": {{\"folder\": \"{VersionedInstall.ThisPlatform}\", \"manifest\": \"{manifest}\"}}}}}}");
++                $"{{\"workshopItem\": \"oni-moono-personal\", \"version\": \"{version}\", \"platforms\": {{\"{VersionedInstall.ThisPlatform}\": {{\"folder\": \"{VersionedInstall.ThisPlatform}\", \"manifest\": \"{manifest}\"}}}}}}");
+             File.WriteAllText(Path.Combine(platform, "player", VersionedInstall.EntryFileInPlayer), "#!/bin/sh\necho " + version + "\n");
+             File.WriteAllText(Path.Combine(platform, "player", "OniMoono.dll"), content);
+             File.WriteAllText(Path.Combine(platform, "player", "packages", "UnityEngine.UI.dll"), "ui " + version);
+@@ -397,13 +397,15 @@ namespace OniMoono.Tests
+ 
+             // A first start from the U60-only item on a U59 game: nothing installed, and where to go.
+             game = Game((uint)U59);
+-            Directory.Delete(Root, true);
++            var empty = new VersionedInstall(Path.Combine(dir, "clean-root"), VersionedInstall.ThisPlatform, log.Add);
++            bootstrap = Path.Combine(empty.Root, "player", VersionedInstall.BootstrapPrefix + "1");
+             Directory.CreateDirectory(bootstrap);
+-            Assert.Equal(2, Start(bootstrap, fromItem: true));
++            empty.WriteState("source", Source);
++            Assert.Equal(2, VersionedStart.Run(empty, game, null, log, bootstrap, (m, e) => told.Add((m, e))));
+             Assert.Equal(("Moono's Workshop item is for the U60 update (build 762230) of Oxygen Not Included and later. Your game is the U59 update (build 744825). " +
+                 "Install Moono for your game from a GitHub release instead: https://github.com/tigin-backwards/oni-moono/releases/tag/v2026.11.19.03", true), Assert.Single(told));
+-            Assert.Empty(Versions());
+-            Assert.False(File.Exists(Entry.PathIn(Root)));
++            Assert.Empty(empty.InstalledVersions());
++            Assert.False(File.Exists(Entry.PathIn(empty.Root)));
+         }
+ 
+         /// A made-up Steam install at dir/NAME whose library holds the Workshop item `id` in
+diff --git a/tests/OniMoono.UnityEngine.Tests/LoaderTests.cs b/tests/OniMoono.UnityEngine.Tests/LoaderTests.cs
+index cb210d5d1475a182cb2775b31d670d09f511afa7..7391edc311014cba1f8008a8c523bed8d38d7652 100644
+--- a/tests/OniMoono.UnityEngine.Tests/LoaderTests.cs
++++ b/tests/OniMoono.UnityEngine.Tests/LoaderTests.cs
+@@ -34,7 +34,7 @@ namespace OniMoono.Tests
+             File.WriteAllText(Path.Combine(Item, "mod_info.yaml"), $"minimumSupportedBuild: 762230\nAPIVersion: 2\nversion: \"{version}\"\n");
+             File.WriteAllText(Path.Combine(Item, "moono.json"), $$"""
+                 {
+-                  "workshopItem": "oni-moono",
++                  "workshopItem": "oni-moono-personal",
+                   "version": "{{version}}",
+                   "tag": "v2026.11.10.01",
+                   "branch": "u60",
+@@ -68,23 +68,32 @@ namespace OniMoono.Tests
+         static Func<string, string?> Env(params (string Name, string Value)[] values) =>
+             name => values.FirstOrDefault(v => v.Name == name).Value;
+ 
++        [Fact]
++        public void UpstreamItemCannotSupplyPersonalUpdates()
++        {
++            FakeItem();
++            string marker = Path.Combine(Item, "moono.json");
++            File.WriteAllText(marker, File.ReadAllText(marker).Replace("oni-moono-personal", "oni-moono"));
++            Assert.Null(ItemInstall.ReadInfo(Item, "windows-x64", out _));
++            Assert.False(OniMoono.GameTweaks.MoonoItemMarker.IsMoonoItem(Item));
++        }
+         [Fact]
+         public void InstallFolderIsTheInstallersOne()
+         {
+             Assert.Equal("/set", ItemInstall.DefaultRoot("/any", false, Env(("ONI_MOONO_INSTALL_ROOT", "/set"), ("HOME", "/h")), ""));
+-            Assert.Equal(Path.Combine("C:\\Users\\a\\AppData\\Local", "oni-moono", "versioned"), ItemInstall.DefaultRoot("D:\\Steam\\item", true, Env(), "C:\\Users\\a\\AppData\\Local"));
+-            Assert.Equal("/h/.local/share/oni-moono/versioned", ItemInstall.DefaultRoot("/h/.local/share/Steam/steamapps/workshop/content/457140/1", false, Env(("HOME", "/h")), ""));
+-            Assert.Equal("/x/oni-moono/versioned", ItemInstall.DefaultRoot("/h/.steam/steam/item", false, Env(("HOME", "/h"), ("XDG_DATA_HOME", "/x")), ""));
++            Assert.Equal(Path.Combine("C:\\Users\\a\\AppData\\Local", "oni-moono", "personal"), ItemInstall.DefaultRoot("D:\\Steam\\item", true, Env(), "C:\\Users\\a\\AppData\\Local"));
++            Assert.Equal("/h/.local/share/oni-moono-personal/versioned", ItemInstall.DefaultRoot("/h/.local/share/Steam/steamapps/workshop/content/457140/1", false, Env(("HOME", "/h")), ""));
++            Assert.Equal("/x/oni-moono-personal/versioned", ItemInstall.DefaultRoot("/h/.steam/steam/item", false, Env(("HOME", "/h"), ("XDG_DATA_HOME", "/x")), ""));
+             // A sandboxed Steam's own folder, as ci/workshop/OniMoono.sh picks it.
+-            Assert.Equal("/h/.var/app/com.valvesoftware.Steam/data/oni-moono/versioned",
++            Assert.Equal("/h/.var/app/com.valvesoftware.Steam/data/oni-moono-personal/versioned",
+                 ItemInstall.DefaultRoot("/h/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/workshop/content/457140/1", false, Env(("HOME", "/h"), ("XDG_DATA_HOME", "/elsewhere")), ""));
+-            Assert.Equal("/h/snap/steam/common/oni-moono/versioned", ItemInstall.DefaultRoot("/h/snap/steam/common/.local/share/Steam/item", false, Env(("HOME", "/h")), ""));
++            Assert.Equal("/h/snap/steam/common/oni-moono-personal/versioned", ItemInstall.DefaultRoot("/h/snap/steam/common/.local/share/Steam/item", false, Env(("HOME", "/h")), ""));
+         }
+ 
+         [Fact]
+         public void LaunchOptionStartsTheEntryPoint()
+         {
+-            Assert.Equal($"\"{Root}/OniMoono\" -- %command%", new ItemInstall(Item, Root, windows: false).LaunchOption);
++            Assert.Equal($"\"{Path.Combine(Root, "OniMoono")}\" -- %command%", new ItemInstall(Item, Root, windows: false).LaunchOption);
+             Assert.EndsWith($"{Path.DirectorySeparatorChar}OniMoono.exe\" -- %command%", new ItemInstall(Item, Root, windows: true).LaunchOption);
+         }
+ 
+@@ -253,11 +262,18 @@ namespace OniMoono.Tests
+             Assert.Equal($"Moono 2026.11.10.01-u60 installed in {Root}", run.Done);
+             Assert.Null(run.Failure);
+ 
+-            // Installed: a later click runs on the calling thread and has finished on return.
+-            Assert.False(install.NeedsCopy());
++            // Reinstall verifies and repairs the current version off the main thread.
++            string dll = Path.Combine(Root, "player", "2026.11.10.01-u60", "OniMoono.dll");
++            var expected = File.ReadAllBytes(dll);
++            File.WriteAllText(dll, "damaged");
++            Assert.True(install.NeedsCopy());
+             var again = InstallRun.Join(run, install.NeedsCopy, () => { ranOn = Environment.CurrentManagedThreadId; return install.Install(4242, null); });
+-            Assert.True(again.Finished);
+-            Assert.Equal(caller, ranOn);
++            Assert.True(SpinWait.SpinUntil(() => again.Finished, TimeSpan.FromSeconds(30)));
++            Assert.NotEqual(caller, ranOn);
++            Assert.Equal(expected, File.ReadAllBytes(dll));
++            File.Delete(dll);
++            install.Install(4242, null);
++            Assert.Equal(expected, File.ReadAllBytes(dll));
+             Assert.Equal($"Moono 2026.11.10.01-u60 is installed in {Root}", again.Done);
+         }
+ 
+diff --git a/tests/OniMoono.UnityEngine.Tests/QueuedWorldBoundsTests.cs b/tests/OniMoono.UnityEngine.Tests/QueuedWorldBoundsTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..281e7471a3c643946b309708d77d1ac5e264b360
+--- /dev/null
++++ b/tests/OniMoono.UnityEngine.Tests/QueuedWorldBoundsTests.cs
+@@ -0,0 +1,41 @@
++using System;
++using OniMoono.Engine.Rendering;
++using UnityEngine;
++using Xunit;
++
++namespace OniMoono.Tests
++{
++    public class QueuedWorldBoundsTests
++    {
++        [Theory]
++        [InlineData(false)]
++        [InlineData(true)]
++        public void MatchesFreshBoundsAcrossMeshAndTransformChanges(bool dynamic)
++        {
++            var mesh = new MeshNative { Dynamic = dynamic };
++            var matrix = Matrix4x4.identity;
++
++            void Check()
++            {
++                var expected = RendererNative.Transform(mesh.Bounds, matrix);
++                var actual = mesh.QueuedWorldBounds(matrix);
++                Assert.True(CullCache.SameBits(expected, actual));
++            }
++
++            Check();
++            mesh.Bounds = new Bounds(Vector3.zero, new Vector3(3f, 1f, 2f));
++            matrix.m03 = 1f;
++            Check();
++            Check();
++            matrix.m03 = MathF.BitIncrement(1f);
++            Check();
++            mesh.Bounds = new Bounds(new Vector3(8f, -3f, 9f), Vector3.one);
++            Check();
++            matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.Euler(0, 90, 40), new Vector3(-1, 3, 4));
++            Check();
++            matrix.m21 = float.NaN;
++            Check();
++            Check();
++        }
++    }
++}
+diff --git a/tests/OniMoono.UnityEngine.Tests/UniformRecordingTests.cs b/tests/OniMoono.UnityEngine.Tests/UniformRecordingTests.cs
+index b8b62c3e88461375246322afce1b2ea4d45d8a0f..9a25307268c7245d97638dc3155d2bc6e74d4f48 100644
+--- a/tests/OniMoono.UnityEngine.Tests/UniformRecordingTests.cs
++++ b/tests/OniMoono.UnityEngine.Tests/UniformRecordingTests.cs
+@@ -73,6 +73,48 @@ namespace OniMoono.Tests
+             Assert.Equal(5f, v[9 + 12]);
+         }
+ 
++        [Fact]
++        public void DrawWithoutOverridesKeepsMaterialValuesBetweenDynamicUniforms()
++        {
++            var p = new DeviceProgram { BlockSizes = [4, 32], BlocksLength = 48, LooseLength = 6 };
++            p.Uniforms.Add(new UniformBinding { Type = FloatType, Size = 1, PropertyId = CutoffId });
++            p.Uniforms.Add(new UniformBinding { Type = FloatType, Size = 1, Block = 0, PropertyId = CutoffId });
++            p.Uniforms.Add(new UniformBinding { Type = FloatVec4, Size = 1, Source = UniformSource.ScreenParams });
++            p.Uniforms.Add(new UniformBinding { Type = FloatVec4, Size = 1, Block = 1, Offset = 16, Source = UniformSource.ScreenParams });
++            p.Uniforms.Add(new UniformBinding { Type = FloatType, Size = 1, PropertyId = CountId });
++            var material = new MaterialNative();
++            material.Properties.SetFloat(CutoffId, 0.75f);
++            material.Properties.SetFloat(CountId, 7f);
++            var d = new DrawInputs { Material = material };
++            float[] values = new float[6];
++            byte[] blocks = new byte[48];
++            foreach (float width in new[] { 80f, 140f })
++            {
++                d.Camera = new CameraConstants(Matrix4x4.identity, Matrix4x4.identity, Vector3.zero, 1f, 10f, true, new Vector2(width, 64f));
++                GlUniforms.Record(p, d, values, blocks);
++                Assert.Equal(0.75f, values[0]);
++                Assert.Equal(width, values[1]);
++                Assert.Equal(7f, values[5]);
++                Assert.Equal(0.75f, BitConverter.ToSingle(blocks, 0));
++                Assert.Equal(width, BitConverter.ToSingle(blocks, 32));
++            }
++        }
++
++        [Fact]
++        public void ViewProjectionTracksCameraMovementAndProjectionChanges()
++        {
++            var inputs = new DrawInputs();
++            foreach (float distance in new[] { 0f, 3f, 3f, 0f })
++            {
++                var view = Matrix4x4.Translate(new Vector3(distance, -2f, 5f));
++                inputs.Camera = inputs.Camera with { View = view };
++                foreach (var scale in new[] { 1f, 1f, MathF.BitIncrement(1f), -1f })
++                {
++                    var projection = Matrix4x4.Scale(new Vector3(1f, scale, 1f));
++                    Assert.True(CameraNative.SameBits(projection * view, inputs.ViewProjection(projection)));
++                }
++            }
++        }
+         static readonly int MainTexId = Shader.PropertyToID("_RecordingTestTex");
+         static readonly int CountId = Shader.PropertyToID("_RecordingTestCount");
+ 
+diff --git a/tests/scripts/test_workshop_item.py b/tests/scripts/test_workshop_item.py
+index ecc2e8688140e6529b97ef8d1c298c9a0c559001..528d13fd7f269c44570fcbae22a297101d21115c 100644
+--- a/tests/scripts/test_workshop_item.py
++++ b/tests/scripts/test_workshop_item.py
+@@ -20,6 +20,12 @@ def read(path, mode='r'):
+ FILES = {
+     'player/OniMoono.exe': b'MZ exe',
+     'player/OniMoono.dll': b'MZ dll',
++    'player/hostfxr.dll': b'host',
++    'player/hostpolicy.dll': b'policy',
++    'player/coreclr.dll': b'runtime',
++    'player/System.Private.CoreLib.dll': b'library',
++    'player/OniMoono.deps.json': b'{}',
++    'player/OniMoono.runtimeconfig.json': b'{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App"}]}}',
+     'player/OniMoono': b'\x7fELF',
+     'player/translations/zh.po': b'po',
+     'setup.ps1': b'setup',
+@@ -74,6 +80,14 @@ class WorkshopItemTests(unittest.TestCase):
+         )
+         return p, out
+ 
++    def test_missing_bundled_runtime_is_rejected(self):
++        from unittest.mock import patch
++        with patch.dict(FILES):
++            del FILES['player/coreclr.dll']
++            release(os.path.join(self.dir, 'assets'), '2026.11.08.02')
++        result, _ = self.run_script()
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn('self-contained player missing coreclr.dll', result.stderr)
+     def check_sums(self, out):
+         """SHA256SUMS lists every other file, with its digest."""
+         lines = read(os.path.join(out, 'SHA256SUMS')).splitlines()
+@@ -90,7 +104,7 @@ class WorkshopItemTests(unittest.TestCase):
+         self.assertEqual(p.returncode, 0, p.stderr)
+         self.assertIn('minimumSupportedBuild: 763796\nAPIVersion: 2\n', read(os.path.join(out, 'mod_info.yaml')))
+         meta = json.loads(read(os.path.join(out, 'moono.json')))
+-        self.assertEqual((meta['workshopItem'], meta['version'], meta['branch'], meta['tag']), ('oni-moono', '2026.11.08.02', 'master', 'v2026.11.08.02'))
++        self.assertEqual((meta['workshopItem'], meta['version'], meta['branch'], meta['tag']), ('oni-moono-personal', '2026.11.08.02', 'master', 'v2026.11.08.02'))
+         # One version: no archived version, and nothing of one in SHA256SUMS.
+         self.assertEqual(
+             sorted(os.listdir(out)),
+@@ -104,11 +118,10 @@ class WorkshopItemTests(unittest.TestCase):
+         self.assertEqual(read(os.path.join(out, 'MoonoLoader.dll'), 'rb'), b'MZ loader')
+ 
+         # The release manifests check the players as verify.sh checks them.
+-        subprocess.run(
+-            ['sha256sum', '--quiet', '--strict', '-c', os.path.join(out, 'oni-moono-2026.11.08.02-linux-x64.SHA256SUMS')],
+-            cwd=os.path.join(out, 'linux-x64'),
+-            check=True,
+-        )
++        manifest = read(os.path.join(out, 'oni-moono-2026.11.08.02-linux-x64.SHA256SUMS'))
++        for line in manifest.splitlines():
++            digest, path = line.split('  ', 1)
++            self.assertEqual(hashlib.sha256(read(os.path.join(out, 'linux-x64', path), 'rb')).hexdigest(), digest)
+ 
+     def test_release_notes(self):
+         """The releases list's releases up to the item's, newest first, drafts and other tags left
+diff --git a/translations/zh.po b/translations/zh.po
+index 04de2036efa2c7052b2bd589cc81248d81d68f80..15ffbf465136ae13c0667da03d1dcfcce3351b98 100644
+--- a/translations/zh.po
++++ b/translations/zh.po
+@@ -8,7 +8,7 @@ msgstr ""
+ 
+ msgctxt "STRINGS.MOONO.TWEAKS.UI.TITLE"
+ msgid "MOONO TWEAKS"
+-msgstr "MOONO 调整项"
++msgstr "MOONO 调整项 自用版"
+ 
+ msgctxt "STRINGS.MOONO.TWEAKS.UI.CHANGES_APPLY_ON_RESTART"
+ msgid "Changes apply when the game restarts."
